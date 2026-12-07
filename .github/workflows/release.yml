@@ -1,0 +1,80 @@
+name: Release Deneyap QEMU (ESP32-S3)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-x86_64:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y -q
+          sudo apt-get install -y -q --no-install-recommends \
+            build-essential \
+            flex \
+            bison \
+            git \
+            pkg-config \
+            ninja-build \
+            python3-venv \
+            python3-tomli \
+            libglib2.0-dev \
+            libpixman-1-dev \
+            libgcrypt20-dev \
+            zlib1g-dev \
+            xz-utils
+
+      - name: Configure & Build (xtensa-softmmu)
+        env:
+          PKG_VERSION: ${{ github.ref_name }}
+        run: |
+          ./configure \
+            --bindir=bin \
+            --datadir=share/qemu \
+            --enable-gcrypt \
+            --enable-pixman \
+            --enable-stack-protector \
+            --prefix="${GITHUB_WORKSPACE}/dist/qemu-deneyap" \
+            --target-list=xtensa-softmmu \
+            --with-pkgversion="deneyap-${PKG_VERSION}" \
+            --with-suffix="" \
+            --without-default-features
+          ninja -C build -j"$(nproc)"
+          ninja -C build install
+
+      - name: Smoke test & check linked libraries
+        run: |
+          BIN="${GITHUB_WORKSPACE}/dist/qemu-deneyap/bin/qemu-system-xtensa"
+          "$BIN" --version
+          ldd "$BIN"
+          dd if=/dev/zero bs=1M count=8 2>/dev/null | tr '\0' '\377' > /tmp/flash.bin
+          timeout 2 "$BIN" -M esp32s3 -display none -monitor none -serial null \
+            -drive file=/tmp/flash.bin,if=mtd,format=raw \
+            -chardev socket,id=gpio0,path=/tmp/gpio.sock,server=on,wait=off \
+            -global driver=esp32s3.gpio,property=chardev,value=gpio0 \
+            -chardev socket,id=rmt0,path=/tmp/rmt.sock,server=on,wait=off \
+            -global driver=esp32s3.rmt,property=chardev,value=rmt0 || test $? -eq 124
+
+      - name: Package tarball
+        run: |
+          ASSET="qemu-xtensa-softmmu-x86_64-linux-gnu.tar.xz"
+          tar -cJf "${GITHUB_WORKSPACE}/${ASSET}" -C "${GITHUB_WORKSPACE}/dist" qemu-deneyap
+          ls -lh "${GITHUB_WORKSPACE}/${ASSET}"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: qemu-xtensa-softmmu-x86_64-linux-gnu.tar.xz
